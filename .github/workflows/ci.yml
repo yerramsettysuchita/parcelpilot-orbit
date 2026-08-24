@@ -1,0 +1,25 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      # No ANTHROPIC_API_KEY and no data pack are configured here on purpose.
+      # The invariant suites -- tenant isolation, the deprecation filter, the
+      # approval gate -- run against synthetic fixtures and must stay green on a
+      # clean checkout. The live-corpus and generative scenarios skip.
+      - run: python -m pytest -p no:warnings -o addopts="" -q

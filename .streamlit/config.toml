@@ -1,0 +1,15 @@
+[theme]
+primaryColor = "#6366F1"
+backgroundColor = "#0F172A"
+secondaryBackgroundColor = "#1E293B"
+textColor = "#F8FAFC"
+font = "sans serif"
+
+[server]
+headless = true
+# The Phase 0 spec set enableCORS = false. Streamlit warns on every boot that
+# this combination weakens cross-origin protection: with CORS disabled it sends
+# 'Access-Control-Allow-Origin: *' and XSRF protection does not stop a
+# cross-origin WebSocket. Left enabled so the hosted deployment is not open.
+enableCORS = true
+enableXsrfProtection = true

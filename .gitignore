@@ -1,0 +1,27 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.pytest_cache/
+.DS_Store
+.ruff_cache/
+*.duckdb
+*.duckdb.wal
+
+# Streamlit secrets: the example is committed, the real file never is.
+.streamlit/secrets.toml
+
+# Derived stores are always ignored -- they are rebuilt by ingestion.
+data/processed/*
+!data/processed/.gitkeep
+
+# The candidate data pack. Ignored by default so the pack is not redistributed
+# by accident. To deploy a working hosted demo the reviewer can use, the pack
+# must be present in the image: either commit it (`git add -f data/raw/`) or
+# mount it at deploy time. See README > Deployment.
+data/raw/*
+!data/raw/.gitkeep
+
+# CalQuity's assessment brief / JD. Not ours to redistribute in a public repo.
+*.docx
