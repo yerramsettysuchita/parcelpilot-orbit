@@ -24,14 +24,6 @@ from typing import Any, Dict, List, Optional
 
 import streamlit as st
 
-from src.agent.graph import (
-    active_model_label,
-    provider_configured,
-    provider_hint,
-)
-from src.config import CHROMA_DIR, DUCKDB_PATH, RAW_DIR, find_workbook, get_reference_now
-from src.models.schemas import ActionStatus, UserContext, UserRole
-
 st.set_page_config(
     page_title="ParcelPilot Orbit",
     page_icon="🛰️",
@@ -39,6 +31,79 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
+
+def _bridge_secrets() -> None:
+    """Expose Streamlit secrets as environment variables.
+
+    This runs BEFORE the project modules are imported, and the ordering is not
+    cosmetic. `src.agent.graph` reads PARCELPILOT_LLM_PROVIDER as it loads, so
+    bridging afterwards left a correctly configured deployment stuck on the
+    default provider and reporting a missing key. Reading st.secrets raises
+    when no secrets file exists, which is the normal local case, so it is
+    guarded.
+    """
+    for key in (
+        "ANTHROPIC_API_KEY",
+        "OPENROUTER_API_KEY",
+        "PARCELPILOT_LLM_PROVIDER",
+        "PARCELPILOT_AGENT_MODEL",
+        "PARCELPILOT_EMBEDDING_PROVIDER",
+        "PARCELPILOT_SNAPSHOT_OVERRIDE",
+    ):
+        if os.getenv(key):
+            continue
+        try:
+            if key in st.secrets:
+                os.environ[key] = str(st.secrets[key])
+        except Exception:
+            pass
+
+
+_bridge_secrets()
+
+# Imported after the bridge, deliberately: these modules read configuration
+# from the environment as they load.
+from src.agent.graph import (  # noqa: E402
+    active_model_label,
+    provider_configured,
+    provider_hint,
+)
+from src.config import (  # noqa: E402
+    CHROMA_DIR,
+    DUCKDB_PATH,
+    RAW_DIR,
+    find_workbook,
+    get_reference_now,
+)
+from src.models.schemas import (  # noqa: E402
+    ActionStatus,
+    UserContext,
+    UserRole,
+)
+
+
+@st.cache_resource(show_spinner="Building the knowledge base, first boot only")
+def _bootstrap_ingestion() -> str:
+    """Ingest on first boot when the raw pack is present but nothing is built.
+
+    Runs before the persona list loads, because personas come from the accounts
+    table. Loading them first meant a fresh deployment always fell back to the
+    hardcoded pair and never showed the real accounts.
+    """
+    if DUCKDB_PATH.exists() and CHROMA_DIR.exists():
+        return "ready"
+    if find_workbook() is None:
+        return "no-data"
+    try:
+        from src.ingestion.run_ingestion import run
+
+        run()
+        return "built"
+    except Exception as exc:
+        return f"failed: {type(exc).__name__}: {exc}"
+
+
+BOOTSTRAP = _bootstrap_ingestion()
 # --------------------------------------------------------------------------
 # Industrial slate design system
 # --------------------------------------------------------------------------
@@ -365,57 +430,24 @@ with st.sidebar:
 # Readiness
 # --------------------------------------------------------------------------
 
-def _bridge_secrets() -> None:
-    """Expose Streamlit secrets as environment variables.
+def _operational_data_ready() -> bool:
+    """True only when real operational tables exist.
 
-    Streamlit Community Cloud surfaces configured secrets through
-    ``st.secrets``, but the Anthropic SDK and this project's config read
-    ``os.environ``. Without this bridge a correctly-configured deployment would
-    still report "no API key". Accessing st.secrets raises when no secrets file
-    exists, which is the normal local case, so it is guarded.
+    A bare file check is not enough. The action log creates the database on its
+    first write, so an empty DuckDB holding only an audit table would report
+    ready and quietly mask a failed ingestion.
     """
-    for key in (
-        "ANTHROPIC_API_KEY",
-        "PARCELPILOT_EMBEDDING_PROVIDER",
-        "PARCELPILOT_SNAPSHOT_OVERRIDE",
-    ):
-        if os.getenv(key):
-            continue
-        try:
-            if key in st.secrets:
-                os.environ[key] = str(st.secrets[key])
-        except Exception:
-            pass
-
-
-_bridge_secrets()
-
-
-@st.cache_resource(show_spinner="Building the knowledge base (first boot only)…")
-def _bootstrap_ingestion() -> str:
-    """Ingest on first boot if the raw pack is present but nothing is built.
-
-    A fresh deployment has the committed `data/raw/` files but no DuckDB or
-    Chroma store, since those are derived artifacts. Running ingestion here
-    means the hosted app works without a manual step; it is cached, so it runs
-    once per container rather than on every rerun.
-    """
-    if DUCKDB_PATH.exists() and CHROMA_DIR.exists():
-        return "ready"
-    if find_workbook() is None:
-        return "no-data"
+    if not DUCKDB_PATH.exists():
+        return False
     try:
-        from src.ingestion.run_ingestion import run
+        from src.db.session import list_tables
 
-        run()
-        return "built"
-    except Exception as exc:  # Surface, don't crash the whole page.
-        return f"failed: {exc}"
+        return any(t != "agent_action_log" for t in list_tables())
+    except Exception:
+        return False
 
 
-BOOTSTRAP = _bootstrap_ingestion()
-
-DB_READY = DUCKDB_PATH.exists()
+DB_READY = _operational_data_ready()
 KB_READY = CHROMA_DIR.exists()
 LLM_READY = provider_configured() or bool(st.session_state.get("byok_key"))
 AGENT_READY = DB_READY and KB_READY and LLM_READY
@@ -634,9 +666,10 @@ with tab_agent:
             "work against staged data."
         )
 
-    # A visible ask box. Streamlit's chat_input is pinned to the very bottom of
-    # the page, below the audit trail and the dashboard, so it is easy to miss.
-    # This puts the same entry point where the eye already is.
+    # A single ask box, placed where the eye already is. Streamlit's built in
+    # chat_input pins itself to the very bottom of the page, below the audit
+    # trail and the dashboard, which made it easy to miss and produced two
+    # competing inputs on screen. This is the only entry point now.
     with st.form("ask_form", clear_on_submit=True):
         field, button = st.columns([6, 1])
         typed = field.text_input(
@@ -665,10 +698,7 @@ with tab_agent:
     if st.session_state.pending_approval:
         render_approval_card(st.session_state.pending_approval, user_context)
 
-    prompt = st.chat_input(
-        "Ask about entitlements, orders, tickets, or request an action…",
-        disabled=not AGENT_READY,
-    )
+    prompt = None
     if st.session_state.queued_prompt and AGENT_READY:
         prompt = st.session_state.queued_prompt
         st.session_state.queued_prompt = None
